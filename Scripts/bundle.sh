@@ -1,6 +1,6 @@
 #!/bin/zsh
-# Builds Snap.app into ./build. Usage: Scripts/bundle.sh [--install | --release]
-#   --install  also copies the app to ~/Applications and (re)launches it.
+# Builds Snap.app into ./.build (hidden, so Spotlight and Alfred only find the installed app). Usage: Scripts/bundle.sh [--install | --release]
+#   --install  also moves the app to /Applications and (re)launches it.
 #   --release  signs with Developer ID + hardened runtime, notarizes, publishes GitHub release
 #              v$VERSION with Snap.zip and updates the Homebrew cask. Bump VERSION first.
 #              Uses the Developer ID certificate of TEAM (default: Sammy's own team).
@@ -14,7 +14,7 @@ cd "${0:A:h}/.."
 
 swift build -c release
 
-APP=build/Snap.app
+APP=.build/Snap.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/Snap "$APP/Contents/MacOS/Snap"
@@ -45,17 +45,17 @@ if [[ "${1:-}" == "--release" ]]; then
     IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | awk -F'"' -v t="($TEAM)" 'index($0, "Developer ID Application") && index($0, t) {print $2; exit}')}"
     [[ -n "$IDENTITY" ]] || { echo "No Developer ID Application certificate for team $TEAM (Xcode → Settings → Accounts → Manage Certificates)"; exit 1; }
     codesign --force --options runtime --timestamp --sign "$IDENTITY" "$APP"
-    ditto -c -k --keepParent "$APP" build/Snap.zip
-    xcrun notarytool submit build/Snap.zip --keychain-profile snap-notary --wait
+    ditto -c -k --keepParent "$APP" .build/Snap.zip
+    xcrun notarytool submit .build/Snap.zip --keychain-profile snap-notary --wait
     xcrun stapler staple "$APP"
-    ditto -c -k --keepParent "$APP" build/Snap.zip  # re-zip with the stapled ticket
+    ditto -c -k --keepParent "$APP" .build/Snap.zip  # re-zip with the stapled ticket
 
     # Publish: the in-app updater and the Homebrew cask both download from this release.
-    gh release create "v$VERSION" build/Snap.zip --repo SamuelPicasse/snap --title "Snap $VERSION" --generate-notes
+    gh release create "v$VERSION" .build/Snap.zip --repo SamuelPicasse/snap --title "Snap $VERSION" --generate-notes
     TAP=$(mktemp -d)
     gh repo clone SamuelPicasse/homebrew-tap "$TAP" -- -q
     mkdir -p "$TAP/Casks"
-    sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$(shasum -a 256 build/Snap.zip | cut -d' ' -f1)/" Scripts/snap.rb > "$TAP/Casks/snap.rb"
+    sed -e "s/@VERSION@/$VERSION/" -e "s/@SHA256@/$(shasum -a 256 .build/Snap.zip | cut -d' ' -f1)/" Scripts/snap.rb > "$TAP/Casks/snap.rb"
     git -C "$TAP" add Casks/snap.rb
     git -C "$TAP" commit -qm "snap $VERSION"
     git -C "$TAP" push -q
@@ -70,9 +70,8 @@ echo "Built $APP ($(du -sh "$APP" | cut -f1)), signed with: ${IDENTITY:--}"
 if [[ "${1:-}" == "--install" ]]; then
     pkill -x Snap 2>/dev/null || true
     while pgrep -x Snap >/dev/null; do sleep 0.1; done
-    mkdir -p ~/Applications
-    rm -rf ~/Applications/Snap.app
-    cp -R "$APP" ~/Applications/
-    open ~/Applications/Snap.app
-    echo "Installed to ~/Applications/Snap.app"
+    rm -rf /Applications/Snap.app
+    mv "$APP" /Applications/
+    open /Applications/Snap.app
+    echo "Installed to /Applications/Snap.app"
 fi

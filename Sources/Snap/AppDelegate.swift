@@ -110,10 +110,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        let mouse = NSEvent.mouseLocation
         Task {
             do {
                 let shots = try await ScreenGrabber.grabAllScreens()
-                selection = SelectionController(shots: shots, mode: mode) { result in
+                if mode == .screen {
+                    // The screen the mouse is on, right away.
+                    guard let shot = shots.first(where: { $0.screen.frame.contains(mouse) }) ?? shots.first else { return }
+                    openEditor(Capture(image: shot.image, scale: shot.scale))
+                    return Flash.show(on: shot.screen)
+                }
+                selection = SelectionController(shots: shots) { result in
                     self.selection = nil
                     if let result { self.openEditor(result) } else { NSApp.hide(nil) }
                 }

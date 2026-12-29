@@ -18,6 +18,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
     private let colors = NSSegmentedControl()
     private let strokes = NSSegmentedControl()
     private let beautifyButton = NSButton()
+    private let copyTextButton = NSButton()
 
     private var swatchButtons: [NSButton] = []
     private let padding = NSSlider(value: 0, minValue: 0, maxValue: 160, target: nil, action: nil)
@@ -39,7 +40,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
         let m = CanvasView.margin(for: capture.pointSize)
         let size = CGSize(width: capture.pointSize.width + 2 * m, height: capture.pointSize.height + 2 * m)
         let zoom = min(1, maxCanvas.width / size.width, maxCanvas.height / size.height)
-        let canvasSize = CGSize(width: max(640, (size.width * zoom).rounded()), height: max(300, (size.height * zoom).rounded()))
+        // At least wide enough for the whole toolbar (with Upscale on 1× captures), or Copy and Save end up behind ».
+        let canvasSize = CGSize(width: max(capture.scale < 2 ? 1060 : 960, (size.width * zoom).rounded()), height: max(300, (size.height * zoom).rounded()))
 
         window = EditorWindow(contentRect: NSRect(origin: .zero, size: CGSize(width: canvasSize.width + sidebarWidth, height: canvasSize.height)),
                               styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
@@ -105,6 +107,31 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
         }
     }
 
+    /// Recognizes the text in the screenshot and copies that instead of the image.
+    func copyText() {
+        guard copyTextButton.isEnabled else { return }
+        canvas.commitText()
+        copyTextButton.isEnabled = false
+        Task {
+            defer { copyTextButton.isEnabled = true }
+            do {
+                let text = try await TextReader.text(in: capture, annotations: annotations)
+                guard window.isVisible else { return } // closed while reading
+                guard !text.isEmpty else {
+                    let alert = NSAlert()
+                    alert.messageText = "No text found in this screenshot"
+                    _ = await alert.beginSheetModal(for: window)
+                    return
+                }
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                window.close()
+            } catch {
+                _ = await NSAlert(error: error).beginSheetModal(for: window)
+            }
+        }
+    }
+
     func saveImage() {
         exportHidden { png in self.write(png) }
     }
@@ -160,6 +187,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
         static let strokes = NSToolbarItem.Identifier("strokes")
         static let beautify = NSToolbarItem.Identifier("beautify")
         static let upscale = NSToolbarItem.Identifier("upscale")
+        static let copyText = NSToolbarItem.Identifier("copyText")
         static let copy = NSToolbarItem.Identifier("copy")
         static let save = NSToolbarItem.Identifier("save")
     }
@@ -167,7 +195,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         // Upscale only makes sense for captures from 1× screens; Retina captures are already 2×.
         [Item.tools, .space, Item.colors, .space, Item.strokes, .flexibleSpace]
-            + (capture.scale < 2 ? [Item.upscale] : []) + [Item.beautify, .space, Item.copy, Item.save]
+            + (capture.scale < 2 ? [Item.upscale] : []) + [Item.beautify, .space, Item.copyText, Item.copy, Item.save]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -225,6 +253,14 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
             button.toolTip = "Sharpen this low-resolution capture to 2× with on-device AI"
             item.label = "Upscale"
             view = button
+        case Item.copyText:
+            copyTextButton.image = NSImage(systemSymbolName: "text.viewfinder", accessibilityDescription: "Copy Text")
+            copyTextButton.target = self
+            copyTextButton.action = #selector(copyTextClicked)
+            copyTextButton.bezelStyle = .toolbar
+            copyTextButton.toolTip = "Copy the text in the screenshot (⌘⇧C)"
+            item.label = "Copy Text"
+            view = copyTextButton
         case Item.copy:
             let button = NSButton(title: "Copy", target: self, action: #selector(copyClicked))
             button.bezelStyle = .toolbar
@@ -286,6 +322,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
     }
     @objc private func strokeChanged() { canvas.setStroke(Stroke(rawValue: strokes.selectedSegment) ?? .medium) }
     @objc private func copyClicked() { copyImage() }
+    @objc private func copyTextClicked() { copyText() }
 
     @objc private func upscaleClicked(_ sender: NSButton) {
         sender.isEnabled = false

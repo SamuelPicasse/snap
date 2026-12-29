@@ -7,21 +7,27 @@ import UniformTypeIdentifiers
 /// Renders the final image and encodes it as the smallest clean PNG:
 /// a libimagequant palette PNG when it is smaller, otherwise a regular truecolor PNG.
 enum Exporter {
-    static func png(capture: Capture, annotations: [Annotation], style: Beautify, retina: Bool) -> Data? {
-        let outScale = retina ? capture.scale : 1
+    /// The final image as an RGBA bitmap, `scale` pixels per point.
+    static func render(_ capture: Capture, _ annotations: [Annotation], _ style: Beautify, scale: CGFloat) -> CGContext? {
         let bounds = Renderer.layout(capture, annotations, style).canvas
-        let width = Int((bounds.width * outScale).rounded())
-        let height = Int((bounds.height * outScale).rounded())
-
+        let width = Int((bounds.width * scale).rounded())
+        let height = Int((bounds.height * scale).rounded())
         guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                   space: CGColorSpace(name: CGColorSpace.sRGB)!,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-              let data = ctx.data else { return nil }
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         ctx.interpolationQuality = .high
         ctx.translateBy(x: 0, y: CGFloat(height))
-        ctx.scaleBy(x: outScale, y: -outScale)
+        ctx.scaleBy(x: scale, y: -scale)
         ctx.translateBy(x: -bounds.minX, y: -bounds.minY)
         Renderer.drawFinal(capture, annotations, style, in: ctx)
+        return ctx
+    }
+
+    static func png(capture: Capture, annotations: [Annotation], style: Beautify, retina: Bool) -> Data? {
+        let outScale = retina ? capture.scale : 1
+        guard let ctx = render(capture, annotations, style, scale: outScale), let data = ctx.data else { return nil }
+        let (width, height) = (ctx.width, ctx.height)
+        let bounds = Renderer.layout(capture, annotations, style).canvas
 
         let truecolor = { ctx.makeImage().flatMap { truecolorPNG($0, dpi: 72 * outScale) } }
         if Settings.lossless { return truecolor() }

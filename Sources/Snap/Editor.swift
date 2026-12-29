@@ -1,6 +1,6 @@
 import AppKit
 
-/// Routes ⌘C/⌘S/⌘W/⌘Z to the editor (the app has no visible main menu to do it).
+/// Routes ⌘C/⌘⇧C/⌘S/⌘W/⌘Z to the editor (the app has no visible main menu to do it).
 final class EditorWindow: NSWindow {
     weak var controller: EditorWindowController?
 
@@ -8,7 +8,7 @@ final class EditorWindow: NSWindow {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard flags.contains(.command), let controller else { return super.performKeyEquivalent(with: event) }
         switch event.charactersIgnoringModifiers?.lowercased() {
-        case "c": MainActor.assumeIsolated { controller.copyImage() }
+        case "c": MainActor.assumeIsolated { flags.contains(.shift) ? controller.copyText() : controller.copyImage() }
         case "s": MainActor.assumeIsolated { controller.saveImage() }
         case "w": MainActor.assumeIsolated { controller.close() }
         case "z": MainActor.assumeIsolated { flags.contains(.shift) ? controller.redo() : controller.undo() }
