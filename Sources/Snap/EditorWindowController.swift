@@ -115,17 +115,12 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
         Task {
             defer { copyTextButton.isEnabled = true }
             do {
-                let text = try await TextReader.text(in: capture, annotations: annotations)
+                let copied = try await TextReader.copy(from: capture, annotations: annotations)
                 guard window.isVisible else { return } // closed while reading
-                guard !text.isEmpty else {
-                    let alert = NSAlert()
-                    alert.messageText = "No text found in this screenshot"
-                    _ = await alert.beginSheetModal(for: window)
-                    return
-                }
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(text, forType: .string)
-                window.close()
+                if copied { return window.close() }
+                let alert = NSAlert()
+                alert.messageText = "No text found in this screenshot"
+                _ = await alert.beginSheetModal(for: window)
             } catch {
                 _ = await NSAlert(error: error).beginSheetModal(for: window)
             }

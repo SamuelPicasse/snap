@@ -122,10 +122,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
                 selection = SelectionController(shots: shots) { result in
                     self.selection = nil
-                    if let result { self.openEditor(result) } else { NSApp.hide(nil) }
+                    if let result, mode == .area { return self.openEditor(result) }
+                    NSApp.hide(nil) // back to the app you were in, ready to paste
+                    if let result { self.copyText(result) }
                 }
             } catch {
                 showAlert("Capture failed", error.localizedDescription)
+            }
+        }
+    }
+
+    /// Copy Text from Area: no editor, just a short checkmark in the menu bar when the text is on the clipboard.
+    private func copyText(_ capture: Capture) {
+        Task {
+            do {
+                guard try await TextReader.copy(from: capture) else {
+                    showAlert("No text found", "Snap didn't recognize any text in that area.")
+                    return
+                }
+                statusItem.button?.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: "Text copied")
+                try? await Task.sleep(for: .seconds(1))
+                statusItem.button?.image = Icons.menuBar
+            } catch {
+                showAlert("Couldn't read the text", error.localizedDescription)
             }
         }
     }

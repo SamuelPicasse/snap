@@ -71,6 +71,7 @@ final class SettingsWindowController: NSObject {
             [NSGridCell.emptyContentView, login],
             [label("Capture area:"), shortcutRow(.area)],
             [label("Capture screen:"), shortcutRow(.screen)],
+            [label("Copy text:"), shortcutRow(.text)],
             [label("Version:"), row(label(Updater.current), NSButton(title: "Check for Updates", target: self, action: #selector(updates)))],
         ])
         grid.column(at: 0).xPlacement = .trailing
