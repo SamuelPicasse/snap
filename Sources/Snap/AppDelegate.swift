@@ -8,7 +8,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var selection: SelectionController?
     private var editors: [EditorWindowController] = []
     private var replacingEditor = false
-    private lazy var settings = SettingsWindowController(hotKeyRegistered: { [weak self] in self?.hotKeys[$0]?.registered == true },
+    private var welcome: WelcomeWindowController?
+    private var blockedModes: [CaptureMode] = []
+    private lazy var settings = SettingsWindowController(hotKeyRegistered: { [weak self] in self?.hotKeys[$0]?.works == true },
                                                          setHotKeysEnabled: { [weak self] in if $0 { self?.registerHotKeys() } else { self?.hotKeys = [:] } },
                                                          checkForUpdates: { [weak self] in self?.checkForUpdates(userInitiated: true) })
     /// The last screenshot and its marks, kept after the editor closes so an accidental Esc or
@@ -23,6 +25,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.menu = menu
 
         registerHotKeys()
+        // First run: show the setup, unless everything already works (e.g. updating from an older version).
+        if Settings.onboarded == nil { Settings.onboarded = setupComplete }
+        if Settings.onboarded == false { showWelcome() }
 
         // Check for updates now and daily, but never interrupt an open editor.
         Timer.scheduledTimer(withTimeInterval: 24 * 3600, repeats: true) { _ in
@@ -49,6 +54,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    // MARK: Setup
+
+    private var setupComplete: Bool { CGPreflightScreenCaptureAccess() && hotKeys.values.allSatisfy(\.works) }
+
+    @objc private func showWelcome() {
+        if welcome == nil {
+            welcome = WelcomeWindowController(
+                hasPermission: CGPreflightScreenCaptureAccess,
+                blockedModes: { [weak self] in self?.checkShortcuts() ?? [] },
+                openSettings: { [weak self] in self?.settings.show() })
+            welcome?.onClose = { [weak self] in self?.welcome = nil }
+        }
+        welcome?.show()
+    }
+
+    /// The modes whose shortcut doesn't reach us. Claims the shortcuts again as soon as macOS lets one go.
+    private func checkShortcuts() -> [CaptureMode] {
+        guard !hotKeys.isEmpty else { return blockedModes } // switched off while recording a new one
+        let blocked = CaptureMode.allCases.filter { hotKeys[$0]?.works != true }
+        if blocked.count < blockedModes.count { registerHotKeys() }
+        blockedModes = blocked
+        return blocked
+    }
+
     // MARK: Menu
 
     func menuNeedsUpdate(_ menu: NSMenu) {
@@ -61,8 +90,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let reopen = NSMenuItem(title: "Reopen Last Screenshot", action: last == nil ? nil : #selector(reopenLast), keyEquivalent: "")
         menu.addItem(reopen)
-        if hotKeys.values.contains(where: { !$0.registered }) {
-            menu.addItem(NSMenuItem(title: "⚠︎ A shortcut is taken — fix it in Settings…", action: #selector(openSettings), keyEquivalent: ""))
+        if !setupComplete {
+            menu.addItem(NSMenuItem(title: "⚠︎ Finish Setting Up Snap…", action: #selector(showWelcome), keyEquivalent: ""))
         }
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ","))
@@ -99,14 +128,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.capture(mode) }
             return
         }
-        guard CGPreflightScreenCaptureAccess() else {
-            CGRequestScreenCaptureAccess()
-            let open = showAlert("Snap needs Screen Recording permission",
-                                 "Enable Snap in System Settings → Privacy & Security → Screen & System Audio Recording, then try again.",
-                                 button: "Open System Settings")
-            if open {
-                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")!)
-            }
+        guard CGPreflightScreenCaptureAccess() else { return showWelcome() }
+        if let welcome { // out of the picture first
+            welcome.close()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { self.capture(mode) }
             return
         }
 
@@ -182,16 +207,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return false
     }
 
-    @discardableResult
-    private func showAlert(_ title: String, _ message: String, button: String? = nil) -> Bool {
+    private func showAlert(_ title: String, _ message: String) {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = message
-        if let button {
-            alert.addButton(withTitle: button)
-            alert.addButton(withTitle: "Cancel")
-        }
         NSApp.activate(ignoringOtherApps: true)
-        return alert.runModal() == .alertFirstButtonReturn && button != nil
+        alert.runModal()
     }
 }

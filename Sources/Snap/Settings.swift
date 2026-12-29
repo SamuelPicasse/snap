@@ -87,6 +87,12 @@ enum Settings {
         set { defaults.set(newValue, forKey: "lossless") }
     }
 
+    /// First-run setup: nil = never started, false = busy (survives the restart macOS asks for), true = done.
+    static var onboarded: Bool? {
+        get { defaults.object(forKey: "onboarded") as? Bool }
+        set { defaults.set(newValue, forKey: "onboarded") }
+    }
+
     static var saveFolder: URL {
         get {
             if let path = defaults.string(forKey: "saveFolder") { return URL(fileURLWithPath: path) }

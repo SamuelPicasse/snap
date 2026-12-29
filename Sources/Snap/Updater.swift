@@ -40,7 +40,11 @@ enum Updater {
         try run("/usr/bin/codesign", "--verify", "--deep", "--strict",
                 "-R=anchor apple generic and certificate leaf[subject.OU] = \"\(teamID)\"", app.path)
         _ = try FileManager.default.replaceItemAt(Bundle.main.bundleURL, withItemAt: app)
-        // Relaunch after we've quit, so the new instance can claim the hotkey.
+        try relaunch()
+    }
+
+    /// Opens Snap again after we've quit, so the new instance can claim the hotkey.
+    @MainActor static func relaunch() throws {
         try run("/bin/sh", "-c", "(sleep 1; /usr/bin/open \"$0\") >/dev/null 2>&1 &", Bundle.main.bundlePath)
         NSApp.terminate(nil)
     }

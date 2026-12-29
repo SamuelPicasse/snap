@@ -10,7 +10,7 @@ Scripts/bundle.sh --install
 
 Builds `.build/Snap.app`, signs it with your Apple Development identity (keeps the Screen Recording permission across rebuilds), moves it to `/Applications` and launches it.
 
-One-time setup:
+One-time setup (Snap walks you through this on first launch):
 1. System Settings → Keyboard → Keyboard Shortcuts → Screenshots → untick **Save picture of screen as a file** (⌘⇧3), **Save picture of selected area as a file** (⌘⇧4) and **Screenshot and recording options** (⌘⇧5) — or pick other shortcuts in Snap → Settings.
 2. Press ⌘⇧3 once and allow Snap under Privacy & Security → Screen & System Audio Recording.
 

@@ -27,6 +27,7 @@ There are no tests or linter. Verify exporter changes with `--compress`; verify 
 - **Copy Text:** `TextReader` runs Live Text (VisionKit `ImageAnalyzer`, in a system process; `VNRecognizeTextRequest` loads its model into Snap and took ~25 s on first use) on the capture with only the redact marks applied, so hidden text never reaches the clipboard. Used by the editor and by `CaptureMode.text` (drag an area, no editor).
 - **Settings:** `Settings` (UserDefaults; `Beautify` and shortcuts stored as JSON). `Tool`, `Stroke`, `Palette`, `CaptureMode` live in `Settings.swift`.
 - **Upscaler:** `Resources/Upscaler.mlpackage` (Real-ESRGAN animevideov3, BSD-3, built by `Scripts/make-upscaler.py`) is compiled into the app by `bundle.sh`; `Upscaler` loads it per call and processes 512 px tiles to keep peak memory down.
+- **First run:** `WelcomeWindow` walks through Screen Recording and macOS's own ⌘⇧3/4/5, polling both once a second while open. Shown until `Settings.onboarded`, from the menu while setup is incomplete, and when capturing without permission. `HotKey.works` checks `CopySymbolicHotKeys`, because `RegisterEventHotKey` also succeeds for shortcuts macOS uses itself.
 - **Updater:** `Updater` checks `SamuelPicasse/snap` releases daily and from Settings, and installs a zip only if signed by team `UJN9G4KLA2`. The repo must stay public for this to work without auth.
 
 ## Gotchas
