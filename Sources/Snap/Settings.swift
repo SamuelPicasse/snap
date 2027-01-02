@@ -29,7 +29,7 @@ enum RedactStyle: Int, CaseIterable {
 enum CaptureMode: Int, CaseIterable {
     case area, screen, text
 
-    var title: String { ["Capture Area", "Capture Screen", "Copy Text from Area"][rawValue] }
+    var title: String { ["Capture Area or Window", "Capture Screen", "Copy Text from Area or Window"][rawValue] }
     /// macOS's own screenshot shortcuts — free them in System Settings to use them for Snap.
     var defaultShortcut: Settings.Shortcut {
         [Settings.Shortcut(keyCode: UInt32(kVK_ANSI_3), modifiers: UInt32(cmdKey | shiftKey), label: "⇧⌘3"),

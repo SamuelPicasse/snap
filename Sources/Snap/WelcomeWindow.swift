@@ -80,7 +80,7 @@ final class WelcomeWindowController: NSObject, NSWindowDelegate {
             : "macOS still uses \(blocked.map { Settings.shortcut($0).label }.joined(separator: ", ")) itself. Under Keyboard Shortcuts → Screenshots, untick the ones with these keys.")
         for mode in CaptureMode.allCases { keyLabels[mode.rawValue].stringValue = Settings.shortcut(mode).label }
         let ready = allowed && blocked.isEmpty
-        subtitle.stringValue = ready ? "You're all set. Press \(Settings.shortcut(.area).label) and drag an area to try it."
+        subtitle.stringValue = ready ? "You're all set. Press \(Settings.shortcut(.area).label) and drag an area or click a window to try it."
             : allowed || blocked.isEmpty ? "One more thing and you're ready to go." : "Two quick things and you're ready to go."
         finish.title = ready ? "Done" : "Later"
         // Return, and the blue highlight, go to the next thing to do.
@@ -183,7 +183,7 @@ final class WelcomeWindowController: NSObject, NSWindowDelegate {
         // What the shortcuts do, and where Snap lives once this window is gone.
         let keys = NSGridView(views: CaptureMode.allCases.map { mode in
             keyLabels[mode.rawValue].font = .systemFont(ofSize: 13, weight: .semibold)
-            return [keyLabels[mode.rawValue], NSTextField(labelWithString: ["Drag an area", "Capture the whole screen", "Drag an area to copy its text"][mode.rawValue])]
+            return [keyLabels[mode.rawValue], NSTextField(labelWithString: ["Drag an area, or click a window", "Capture the whole screen", "Drag an area or click a window to copy its text"][mode.rawValue])]
         })
         keys.rowSpacing = 4
         keys.setContentHuggingPriority(.required, for: .horizontal)

@@ -113,7 +113,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         ctx.saveGState()
         ctx.setShadow(offset: .zero, blur: 10, color: NSColor.black.withAlphaComponent(0.6).cgColor)
         ctx.setFillColor(Renderer.background.cgColor)
-        ctx.fill(Renderer.layout(capture, marks, style).canvas)
+        let layout = Renderer.layout(capture, marks, style)
+        if style.enabled || !Renderer.isWindowCard(capture, layout) { ctx.fill(layout.canvas) } // a window's corners stay open
         ctx.restoreGState()
         Renderer.drawFinal(capture, marks, style, in: ctx)
 

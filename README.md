@@ -1,6 +1,6 @@
 # Snap
 
-Tiny macOS screenshot tool: ⌘⇧3 → drag an area (or ⌘⇧4 → the screen your mouse is on, right away) → annotate → ⌘C copy / ⌘S save. ⌘⇧5 → drag an area copies just its text. All shortcuts can be changed in Settings. See [PRD.md](PRD.md).
+Tiny macOS screenshot tool: ⌘⇧3 → drag an area or click a window (or ⌘⇧4 → the screen your mouse is on, right away) → annotate → ⌘C copy / ⌘S save. ⌘⇧5 → drag an area or click a window copies just its text. All shortcuts can be changed in Settings. See [PRD.md](PRD.md).
 
 ## Build & install
 

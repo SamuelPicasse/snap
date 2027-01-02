@@ -69,7 +69,7 @@ final class SettingsWindowController: NSObject {
             [NSGridCell.emptyContentView, lossless],
             [label("Save to:"), row(folder, NSButton(title: "Choose…", target: self, action: #selector(chooseFolder)))],
             [NSGridCell.emptyContentView, login],
-            [label("Capture area:"), shortcutRow(.area)],
+            [label("Area or window:"), shortcutRow(.area)],
             [label("Capture screen:"), shortcutRow(.screen)],
             [label("Copy text:"), shortcutRow(.text)],
             [label("Version:"), row(label(Updater.current), NSButton(title: "Check for Updates", target: self, action: #selector(updates)))],

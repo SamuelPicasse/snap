@@ -120,7 +120,7 @@ enum Renderer {
             let content = grown(image, by: annotations)
             return Layout(content: content, canvas: content)
         }
-        let content = grown(style.balance ? capture.analysis.balancedRect : image, by: annotations)
+        let content = grown(style.balance && !capture.isWindow ? capture.analysis.balancedRect : image, by: annotations)
         var canvas = content.insetBy(dx: -style.padding, dy: -style.padding)
         if let ratio = style.aspect.ratio {
             if canvas.width / canvas.height < ratio {
@@ -141,6 +141,11 @@ enum Renderer {
         return bounds.integral
     }
 
+    /// Whether the card is just a captured window, which brings its own corners. With marks sticking out it's a normal card.
+    static func isWindowCard(_ capture: Capture, _ layout: Layout) -> Bool {
+        capture.isWindow && layout.content == CGRect(origin: .zero, size: capture.pointSize).integral
+    }
+
     /// Everything that gets exported, in image coordinates: background, card shadow, screenshot and marks.
     static func drawFinal(_ capture: Capture, _ annotations: [Annotation], _ style: Beautify, in ctx: CGContext) {
         let layout = layout(capture, annotations, style)
@@ -157,16 +162,22 @@ enum Renderer {
 
         let radius = min(style.cornerRadius, layout.content.width / 2, layout.content.height / 2)
         let card = CGPath(roundedRect: layout.content, cornerWidth: radius, cornerHeight: radius, transform: nil)
+        let isWindow = isWindowCard(capture, layout)
         if style.shadow {
             // Shadow params are in device pixels; scale them so the look is the same at any zoom/output scale.
             let s = abs(ctx.userSpaceToDeviceSpaceTransform.a)
             ctx.saveGState()
             ctx.setShadow(offset: CGSize(width: 0, height: -8 * s), blur: 28 * s, color: NSColor.black.withAlphaComponent(0.35).cgColor)
-            ctx.addPath(card)
-            ctx.setFillColor(background.cgColor)
-            ctx.fillPath()
+            if isWindow {
+                drawImage(capture.image, in: CGRect(origin: .zero, size: capture.pointSize), ctx: ctx)
+            } else {
+                ctx.addPath(card)
+                ctx.setFillColor(background.cgColor)
+                ctx.fillPath()
+            }
             ctx.restoreGState()
         }
+        if isWindow { return draw(capture, annotations, in: ctx) }
         ctx.saveGState()
         ctx.addPath(card)
         ctx.clip()
@@ -333,6 +344,9 @@ enum Renderer {
         guard let small = CGContext(data: nil, width: cols, height: rows, bitsPerComponent: 8, bytesPerRow: 0,
                                     space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        // Opaque, so nothing shines through where the screenshot is see-through (a captured window).
+        small.setFillColor(background.cgColor)
+        small.fill(CGRect(x: 0, y: 0, width: cols, height: rows))
         small.interpolationQuality = .medium
         small.draw(crop, in: CGRect(x: 0, y: 0, width: cols, height: rows))
         guard let tiny = small.makeImage() else { return }
