@@ -1,7 +1,7 @@
 import AppKit
 
 /// One drawn mark. Coordinates are in image points with a top-left origin.
-struct Annotation {
+struct Annotation: Equatable {
     private static var lastID = 0
     /// Stable identity, so arrows can stay attached to a mark while it moves.
     var id: Int = { lastID += 1; return lastID }()
@@ -28,7 +28,9 @@ struct Annotation {
         let w = stroke.width
         switch tool {
         case .line, .box, .redact, .spotlight: return rect.insetBy(dx: -w, dy: -w)
-        case .arrow: return rect.insetBy(dx: -Renderer.arrowHead(w), dy: -Renderer.arrowHead(w))
+        case .arrow: // the head sticks out sideways by sin(π/7) of its length
+            let side = Renderer.arrowHead(w) * 0.45
+            return rect.insetBy(dx: -side, dy: -side)
         case .text:
             let size = (text as NSString).size(withAttributes: Renderer.textAttributes(color: color, size: stroke.fontSize))
             return CGRect(origin: start, size: size).insetBy(dx: -2, dy: -2)

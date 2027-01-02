@@ -1,13 +1,25 @@
 import AppKit
 
-/// Routes ⌘C/⌘⇧C/⌘S/⌘W/⌘Z to the editor (the app has no visible main menu to do it).
+/// Routes ⌘C/⌘⇧C/⌘S/⌘W/⌘Z to the editor, or to the text being typed (the app has no visible main menu to do it).
 final class EditorWindow: NSWindow {
     weak var controller: EditorWindowController?
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         guard flags.contains(.command), let controller else { return super.performKeyEquivalent(with: event) }
-        switch event.charactersIgnoringModifiers?.lowercased() {
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        // While typing, the editing shortcuts are for the text, not for the marks.
+        if let text = firstResponder as? NSTextView {
+            switch key {
+            case "z": flags.contains(.shift) ? text.undoManager?.redo() : text.undoManager?.undo(); return true
+            case "a": text.selectAll(nil); return true
+            case "v": text.pasteAsPlainText(nil); return true
+            case "x": text.cut(nil); return true
+            case "c" where !flags.contains(.shift) && text.selectedRange().length > 0: text.copy(nil); return true
+            default: break
+            }
+        }
+        switch key {
         case "c": MainActor.assumeIsolated { flags.contains(.shift) ? controller.copyText() : controller.copyImage() }
         case "s": MainActor.assumeIsolated { controller.saveImage() }
         case "w": MainActor.assumeIsolated { controller.close() }
@@ -41,9 +53,17 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     /// The text or callout being typed, and its index when editing an existing one (hidden meanwhile).
     private var editing: (mark: Annotation, index: Int?)?
     /// Selected mark (click on it), and the drag that moves it or one of its handles.
-    private var selected: Int?
+    private var selected: Int? { didSet { needsDisplay = true; if selected != oldValue { onToolChange?() } } }
+    var selectedMark: Annotation? { selected.flatMap { annotations.indices.contains($0) ? annotations[$0] : nil } }
     private enum Drag { case move(from: CGPoint, original: Annotation), handle(end: Bool) }
-    private var drag: (kind: Drag, changed: Bool)?
+    private var drag: Drag?
+    /// Where the mouse went down (window coordinates), and whether it moved enough since to be a drag and not a click.
+    private var pressed = CGPoint.zero
+    private var dragging = false
+    /// The mouse went down while typing: that click finishes the text and shouldn't also start a new one.
+    private var endedTyping = false
+    /// The screenshot at view resolution, only while dragging: scaling the full one down for every frame stutters.
+    private var preview: Capture?
 
     /// Image coordinates → view: view = image * zoom + offset. Recomputed on every draw so the whole
     /// export (which grows with padding, aspect ratio and outside marks) always fits in view.
@@ -59,8 +79,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
 
     private func updateTransform() {
+        guard drag == nil, current == nil else { return } // don't rescale under the cursor mid-drag
         let size = capture.pointSize, m = Self.margin(for: size)
-        // Committed marks only, so the view doesn't rescale under the cursor mid-drag.
         let export = Renderer.layout(capture, annotations, style).canvas
         let area = CGRect(x: -m, y: -m, width: size.width + 2 * m, height: size.height + 2 * m)
             .union(export.insetBy(dx: -16, dy: -16))
@@ -83,9 +103,17 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
 
+    override func setFrameSize(_ size: NSSize) {
+        super.setFrameSize(size)
+        updateTransform()
+        layoutField()
+    }
+
     override func mouseMoved(with event: NSEvent) {
+        if let textField, textField.frame.contains(convert(event.locationInWindow, from: nil)) { return NSCursor.iBeam.set() }
         // Open hand over a mark you can grab.
-        if hitIndex(imagePoint(event)) != nil { NSCursor.openHand.set() } else { (tool == .text ? NSCursor.iBeam : .crosshair).set() }
+        let p = imagePoint(event)
+        if handle(at: p) != nil || hitIndex(p) != nil { NSCursor.openHand.set() } else { (tool == .text ? NSCursor.iBeam : .crosshair).set() }
     }
 
     override func resetCursorRects() {
@@ -95,12 +123,10 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         updateTransform()
+        let capture = preview ?? self.capture
         var marks = annotations.indices.filter { $0 != editing?.index }.map { annotations[$0] } + (current.map { [$0] } ?? [])
         // A callout being typed shows its bubble and tail live; the text field sits on top.
-        if var typing = editing?.mark, typing.tool == .callout, let field = textField {
-            typing.text = field.stringValue
-            marks.append(typing)
-        }
+        if let typing, typing.tool == .callout { marks.append(typing) }
 
         // Workspace: slightly lighter than the window, so you can see where you can draw.
         ctx.setFillColor(NSColor(white: 0.19, alpha: 1).cgColor)
@@ -117,15 +143,15 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         ctx.restoreGState()
         Renderer.drawFinal(capture, marks, style, in: ctx)
 
-        if let i = selected, i < annotations.count {
+        if let mark = selectedMark {
             ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
             ctx.setLineWidth(1.5 / zoom)
             ctx.setLineDash(phase: 0, lengths: [4 / zoom, 3 / zoom])
-            ctx.stroke(annotations[i].bounds.insetBy(dx: -4 / zoom, dy: -4 / zoom))
-            if annotations[i].tool.hasHandles {
+            ctx.stroke(mark.bounds.insetBy(dx: -4 / zoom, dy: -4 / zoom))
+            if mark.tool.hasHandles {
                 ctx.setLineDash(phase: 0, lengths: [])
                 ctx.setFillColor(NSColor.white.cgColor)
-                for p in [annotations[i].start, annotations[i].end] {
+                for p in [mark.start, mark.end] {
                     let r = 4 / zoom
                     ctx.addEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2))
                 }
@@ -137,9 +163,12 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     // MARK: Settings
 
     var color: NSColor { Palette.colors[colorIndex] }
+    /// Whether the color picker is for a redact mark: the selected one, or the next one.
+    var redacting: Bool { (selectedMark?.tool ?? tool) == .redact }
 
     func setTool(_ tool: Tool) {
         commitText()
+        selected = nil
         self.tool = tool
         Settings.tool = tool
         window?.invalidateCursorRects(for: self)
@@ -167,18 +196,25 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     func setRedactStyle(_ style: RedactStyle) {
         redactStyle = style
         Settings.redactStyle = style
-        if let i = selected, i < annotations.count, annotations[i].tool == .redact { editSelected { $0.redact = style } }
+        editSelected { if $0.tool == .redact { $0.redact = style } }
         onToolChange?()
     }
 
     /// Recolor/resize the selected mark when you pick a color or thickness.
     private func editSelected(_ change: (inout Annotation) -> Void) {
-        guard let i = selected, i < annotations.count else { return }
-        undoStack.append(annotations)
-        redoStack.removeAll()
-        change(&annotations[i])
+        guard let i = selected, var mark = selectedMark else { return }
+        change(&mark)
+        guard mark != annotations[i] else { return } // no undo step that does nothing
+        snapshot()
+        annotations[i] = mark
         reattach()
         needsDisplay = true
+    }
+
+    /// The handle of the selected mark at `p`: false for its start, true for its end.
+    private func handle(at p: CGPoint) -> Bool? {
+        guard let mark = selectedMark, mark.tool.hasHandles else { return nil }
+        return [(false, mark.start), (true, mark.end)].first { hypot(p.x - $0.1.x, p.y - $0.1.y) <= 7 / zoom }?.0
     }
 
     private func hitIndex(_ p: CGPoint) -> Int? {
@@ -222,9 +258,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
 
     // MARK: Undo
 
-    private func push(_ annotation: Annotation) {
+    private func snapshot() {
         undoStack.append(annotations)
         redoStack.removeAll()
+    }
+
+    private func push(_ annotation: Annotation) {
+        snapshot()
         annotations.append(annotation)
         needsDisplay = true
     }
@@ -255,83 +295,91 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
-        commitText()
         let p = imagePoint(event)
+        pressed = event.locationInWindow
+        endedTyping = textField != nil
+        commitText()
         // Handles of the selected mark reshape it.
-        if let i = selected, i < annotations.count, annotations[i].tool.hasHandles {
-            let a = annotations[i]
-            for (end, q) in [(false, a.start), (true, a.end)] where hypot(p.x - q.x, p.y - q.y) <= 7 / zoom {
-                drag = (.handle(end: end), false)
-                return
-            }
-        }
+        if let end = handle(at: p) { return drag = .handle(end: end) }
         // Clicking a mark selects it (drag to move, Delete to remove) instead of drawing over it.
         if let i = hitIndex(p) {
-            if event.clickCount == 2, annotations[i].tool == .text || annotations[i].tool == .callout {
-                selected = nil
-                return beginText(annotations[i], index: i)
-            }
+            if event.clickCount == 2, annotations[i].tool.hasText { return beginText(annotations[i], index: i) }
             selected = i
-            drag = (.move(from: p, original: annotations[i]), false)
-            NSCursor.closedHand.set()
-            needsDisplay = true
-            return
+            drag = .move(from: p, original: annotations[i])
+            return NSCursor.closedHand.set()
         }
-        if selected != nil {
-            selected = nil
-            needsDisplay = true
-        }
-        let mark = Annotation(tool: tool, start: p, end: p, color: color, stroke: stroke, redact: redactStyle)
+        selected = nil
+        var mark = Annotation(tool: tool, start: p, end: p, color: color, stroke: stroke, redact: redactStyle)
         switch tool {
-        case .text: beginText(mark, index: nil)
-        case .step: push(mark)
+        case .text where !endedTyping:
+            mark.start.y -= stroke.fontSize * 0.6 // the line you type is centered on the cursor
+            beginText(mark, index: nil)
+        case .step where !endedTyping: push(mark)
+        case .text, .step: break
         default: current = mark
         }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        if let d = drag, let i = selected {
-            if !d.changed {
-                undoStack.append(annotations)
-                redoStack.removeAll()
-                drag?.changed = true
-            }
-            let p = imagePoint(event)
-            switch d.kind {
-            case .move(let from, let original):
-                var a = original.moved(by: p.x - from.x, p.y - from.y)
-                if a.tool == .arrow { (a.startTarget, a.endTarget) = (nil, nil) }
-                annotations[i] = a
-            case .handle(let end):
-                var a = annotations[i]
-                let q = constrained(from: end ? a.start : a.end, to: p, shift: event.modifierFlags.contains(.shift), tool: a.tool)
-                if end { (a.end, a.endTarget) = (q, nil) } else { (a.start, a.startTarget) = (q, nil) }
-                annotations[i] = a
-            }
-            reattach()
-            needsDisplay = true
-            return
+        guard drag != nil || current != nil else { return }
+        if !dragging {
+            // A click is never perfectly still; don't let it nudge a mark or detach an arrow.
+            guard hypot(event.locationInWindow.x - pressed.x, event.locationInWindow.y - pressed.y) >= 3 else { return }
+            dragging = true
+            preview = makePreview()
+            if drag != nil { snapshot() }
         }
-        guard var a = current else { return }
-        a.end = constrained(from: a.start, to: imagePoint(event), shift: event.modifierFlags.contains(.shift), tool: a.tool)
-        current = a
+        let p = imagePoint(event), shift = event.modifierFlags.contains(.shift)
+        if let drag, let i = selected, var a = selectedMark {
+            switch drag {
+            case .move(let from, let original):
+                a = original.moved(by: p.x - from.x, p.y - from.y)
+                if a.tool == .arrow { (a.startTarget, a.endTarget) = (nil, nil) }
+            case .handle(let end):
+                let q = constrained(from: end ? a.start : a.end, to: p, shift: shift, tool: a.tool)
+                if end { (a.end, a.endTarget) = (q, nil) } else { (a.start, a.startTarget) = (q, nil) }
+            }
+            annotations[i] = a
+            reattach()
+        } else if let a = current {
+            current?.end = constrained(from: a.start, to: p, shift: shift, tool: a.tool)
+        }
         needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
-        if let d = drag {
-            drag = nil
-            if d.changed, let i = selected { attach(i) }
-            if case .move = d.kind { NSCursor.openHand.set() }
-            needsDisplay = true
-            return
+        let moved = dragging, finished = drag, drawn = current
+        (dragging, preview, drag, current) = (false, nil, nil, nil)
+        needsDisplay = true
+        if let finished {
+            if moved, let i = selected { attach(i) }
+            guard case .move = finished else { return }
+            // With the text tool, clicking a text edits it.
+            if !moved, tool == .text, let i = selected, let mark = selectedMark, mark.tool.hasText { return beginText(mark, index: i) }
+            NSCursor.openHand.set()
+        } else if let drawn {
+            if drawn.tool == .callout {
+                if moved || !endedTyping { beginText(drawn, index: nil) }
+            } else if moved, !drawn.isEmpty {
+                push(drawn)
+                attach(annotations.count - 1)
+            }
         }
-        guard let a = current else { return }
-        current = nil
-        if a.tool == .callout { return beginText(a, index: nil) }
-        if a.isEmpty { return needsDisplay = true }
-        push(a)
-        attach(annotations.count - 1)
+    }
+
+    /// Nil when the view already shows (nearly) every pixel.
+    private func makePreview() -> Capture? {
+        let scale = zoom * (window?.backingScaleFactor ?? 2), size = capture.pointSize
+        guard scale < capture.scale * 0.9,
+              let ctx = CGContext(data: nil, width: Int(ceil(size.width * scale)), height: Int(ceil(size.height * scale)), bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(capture.image, in: CGRect(x: 0, y: 0, width: ctx.width, height: ctx.height))
+        guard let image = ctx.makeImage() else { return nil }
+        let small = Capture(image: image, scale: scale, pointSize: size)
+        if style.enabled { small.analysis = capture.analysis }
+        return small
     }
 
     /// Shift snaps lines/arrows to 45° steps and boxes to squares.
@@ -359,35 +407,39 @@ final class CanvasView: NSView, NSTextFieldDelegate {
               let key = event.charactersIgnoringModifiers?.lowercased() else { return super.keyDown(with: event) }
 
         if event.keyCode == 53 { // Esc: deselect first, close second
-            if selected != nil {
-                selected = nil
-                needsDisplay = true
-                return
-            }
+            if selected != nil { return selected = nil }
             return onEscape?() ?? ()
         }
         if event.keyCode == 51 || event.keyCode == 117 { // Delete: remove selected mark, else the last one
             guard !annotations.isEmpty else { return NSSound.beep() }
-            undoStack.append(annotations)
-            redoStack.removeAll()
+            snapshot()
             annotations.remove(at: selected.map { min($0, annotations.count - 1) } ?? annotations.count - 1)
             reattach()
-            selected = nil
-            needsDisplay = true
-            return
+            return selected = nil
         }
         if let t = Tool.allCases.first(where: { $0.key == key }) { return setTool(t) }
-        if tool == .redact, let n = Int(key), (1...RedactStyle.allCases.count).contains(n) { return setRedactStyle(RedactStyle(rawValue: n - 1)!) }
+        if redacting, let n = Int(key), (1...RedactStyle.allCases.count).contains(n) { return setRedactStyle(RedactStyle(rawValue: n - 1)!) }
         if let n = Int(key), (1...Palette.colors.count).contains(n) { return setColor(n - 1) }
-        if key == "[" { return setStroke(Stroke(rawValue: max(0, stroke.rawValue - 1))!) }
-        if key == "]" { return setStroke(Stroke(rawValue: min(2, stroke.rawValue + 1))!) }
+        if key == "[" { return setStroke(Stroke(rawValue: max(0, (selectedMark?.stroke ?? stroke).rawValue - 1))!) }
+        if key == "]" { return setStroke(Stroke(rawValue: min(2, (selectedMark?.stroke ?? stroke).rawValue + 1))!) }
         super.keyDown(with: event)
     }
 
     // MARK: Text
 
-    /// Type a new text or callout label, or edit an existing one (double-click) at `index`.
+    private static let placeholder = "Text"
+
+    /// The mark being typed with its text so far.
+    private var typing: Annotation? {
+        guard let field = textField, var mark = editing?.mark else { return nil }
+        mark.text = field.stringValue.isEmpty ? Self.placeholder : field.stringValue
+        return mark
+    }
+
+    /// Type a new text or callout label, or edit an existing one at `index`.
     private func beginText(_ mark: Annotation, index: Int?) {
+        selected = nil
+        updateTransform() // finishing the previous text may have changed it
         editing = (mark, index)
         let field = NSTextField(string: mark.text)
         field.isBordered = false
@@ -399,27 +451,46 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         textField = field
         styleField()
         window?.makeFirstResponder(field)
+        if let editor = field.currentEditor() as? NSTextView {
+            editor.selectedRange = NSRange(location: (mark.text as NSString).length, length: 0)
+            editor.insertionPointColor = field.textColor ?? .white
+            // No suggestions popping up over the screenshot, and no words changed behind your back.
+            editor.isAutomaticSpellingCorrectionEnabled = false
+            editor.isContinuousSpellCheckingEnabled = false
+            editor.isAutomaticTextCompletionEnabled = false
+            editor.inlinePredictionType = .no
+        }
         needsDisplay = true
     }
 
-    /// Font, colors and frame of the text field, following the mark being typed.
+    /// Font and colors of the text field, following the mark being typed.
     private func styleField() {
         guard let field = textField, let mark = editing?.mark else { return }
-        let callout = mark.tool == .callout
-        field.font = .systemFont(ofSize: mark.stroke.fontSize * zoom, weight: .bold)
+        let callout = mark.tool == .callout, ink = callout ? Renderer.ink(on: mark.color) : mark.color
         field.drawsBackground = callout
         field.backgroundColor = mark.color
-        field.textColor = callout ? Renderer.ink(on: mark.color) : mark.color
-        let pad = callout ? Renderer.calloutPadding(mark.stroke.fontSize) : .zero
-        var typing = mark
-        typing.text = field.stringValue
+        field.textColor = ink
+        (field.currentEditor() as? NSTextView)?.insertionPointColor = ink
+        layoutField()
+        field.placeholderAttributedString = NSAttributedString(string: Self.placeholder, attributes: [
+            .font: field.font!, .foregroundColor: ink.withAlphaComponent(0.5)])
+        needsDisplay = true
+    }
+
+    /// The field is only as wide as its text, so a click next to it finishes typing.
+    private func layoutField() {
+        guard let field = textField, let typing else { return }
+        let callout = typing.tool == .callout, size = typing.stroke.fontSize
+        let font = NSFont.systemFont(ofSize: size * zoom, weight: .bold)
+        if field.font != font { field.font = font }
+        let pad = callout ? Renderer.calloutPadding(size) : .zero
         let label = Renderer.calloutRect(typing)
-        let origin = callout ? CGPoint(x: label.minX + pad.width, y: label.minY + pad.height) : mark.start
-        let height = ceil(mark.stroke.fontSize * zoom * 1.4)
+        let origin = callout ? CGPoint(x: label.minX + pad.width, y: label.minY + pad.height) : typing.start
         // NSTextField insets its text ~2pt; shift left so the committed text lands where it was typed.
         let x = offset.x + origin.x * zoom, y = offset.y + origin.y * zoom
-        let typed = (field.stringValue as NSString).size(withAttributes: [.font: field.font!]).width
-        field.frame = NSRect(x: x - 2, y: y, width: callout ? max(40, ceil(typed) + 12) : max(80, bounds.width - x), height: height)
+        let typed = ceil((typing.text as NSString).size(withAttributes: [.font: font]).width)
+        let width = callout ? typed + pad.width * zoom + 2 : min(typed + font.pointSize, max(80, bounds.width - x))
+        field.frame = NSRect(x: x - 2, y: y, width: width, height: ceil(size * zoom * 1.4))
     }
 
     func commitText() {
@@ -430,8 +501,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         if let index {
             let old = annotations[index]
             guard mark.text != old.text || mark.color != old.color || mark.stroke != old.stroke else { return }
-            undoStack.append(annotations)
-            redoStack.removeAll()
+            snapshot()
             if mark.isEmpty { annotations.remove(at: index) } else { annotations[index] = mark }
             reattach()
         } else if !mark.isEmpty {
@@ -450,14 +520,13 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     }
 
     func controlTextDidChange(_ notification: Notification) {
-        styleField()
-        needsDisplay = true
+        layoutField()
+        if editing?.mark.tool == .callout { needsDisplay = true } // its bubble grows along
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
-        case #selector(NSResponder.insertNewline(_:)): commitText(); return true
-        case #selector(NSResponder.cancelOperation(_:)): endText(); return true
+        case #selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:)): commitText(); return true
         default: return false
         }
     }
