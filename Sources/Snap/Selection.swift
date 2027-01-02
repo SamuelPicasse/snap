@@ -1,6 +1,6 @@
 import AppKit
 
-/// Shows a dimmed, frozen copy of every screen to drag out an area on one of them.
+/// Shows a dimmed, frozen copy of every screen to drag out an area or click a window on one of them.
 @MainActor
 final class SelectionController {
     private var windows: [OverlayWindow] = []
@@ -73,17 +73,40 @@ final class OverlayView: NSView {
     private let frozen: NSImage
     private var start: NSPoint?
     private var selection: NSRect?
+    /// The window under the mouse, lit up: a click captures it.
+    private var hovered: FrozenWindow? {
+        didSet {
+            guard hovered?.frame != oldValue?.frame else { return }
+            // Only redraw what changes, not the whole screen.
+            for frame in [oldValue?.frame, hovered?.frame].compactMap({ $0 }) { setNeedsDisplay(frame.insetBy(dx: -2, dy: -2)) }
+        }
+    }
 
     init(shot: ScreenShot) {
         self.shot = shot
         frozen = NSImage(cgImage: shot.image, size: shot.screen.frame.size)
         super.init(frame: NSRect(origin: .zero, size: shot.screen.frame.size))
         // Multiple displays: make the screen under the mouse key, so Esc and the crosshair work there.
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
+        let mouse = NSEvent.mouseLocation, origin = shot.screen.frame.origin
+        hover(NSPoint(x: mouse.x - origin.x, y: mouse.y - origin.y))
+    }
+
+    private func hover(_ point: NSPoint) {
+        hovered = bounds.contains(point) ? shot.windows.first { $0.frame.contains(point) } : nil
     }
 
     override func mouseEntered(with event: NSEvent) {
         window?.makeKey()
+        hover(convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        hover(convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = nil
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -98,22 +121,22 @@ final class OverlayView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         frozen.draw(in: bounds)
         NSColor.black.withAlphaComponent(0.35).setFill()
-        guard let selection else {
+        guard let lit = selection ?? hovered?.frame.intersection(bounds) else {
             bounds.fill(using: .sourceOver)
             return
         }
 
         let dim = NSBezierPath(rect: bounds)
-        dim.append(NSBezierPath(rect: selection))
+        dim.append(NSBezierPath(rect: lit))
         dim.windingRule = .evenOdd
         dim.fill()
 
         NSColor.white.setStroke()
-        let border = NSBezierPath(rect: selection.insetBy(dx: -0.5, dy: -0.5))
+        let border = NSBezierPath(rect: lit.insetBy(dx: -0.5, dy: -0.5))
         border.lineWidth = 1
         border.stroke()
 
-        drawSizeLabel(for: selection)
+        if let selection { drawSizeLabel(for: selection) }
     }
 
     private func drawSizeLabel(for rect: NSRect) {
@@ -142,27 +165,25 @@ final class OverlayView: NSView {
         var point = convert(event.locationInWindow, from: nil)
         point.x = min(max(point.x, 0), bounds.width)
         point.y = min(max(point.y, 0), bounds.height)
-        selection = NSRect(x: min(start.x, point.x), y: min(start.y, point.y),
-                           width: abs(point.x - start.x), height: abs(point.y - start.y))
+        let rect = NSRect(x: min(start.x, point.x), y: min(start.y, point.y),
+                          width: abs(point.x - start.x), height: abs(point.y - start.y))
+        // A click with a slightly unsteady hand is still a click.
+        guard selection != nil || max(rect.width, rect.height) >= 4 else { return }
+        selection = rect
         needsDisplay = true
     }
 
     override func mouseUp(with event: NSEvent) {
-        defer { start = nil }
-        guard let selection, selection.width * shot.scale >= 4, selection.height * shot.scale >= 4 else {
+        guard start != nil else { return }
+        start = nil
+        if let selection {
+            let big = min(selection.width, selection.height) * shot.scale >= 4 // dragged back to nothing: cancel
+            onFinish?(big ? shot.crop(selection).map { Capture(image: $0, scale: shot.scale) } : nil)
+        } else if let hovered {
+            Task { onFinish?(await ScreenGrabber.capture(hovered, from: shot)) }
+        } else {
             onFinish?(nil)
-            return
         }
-        // CGImage origin is top-left; view origin is bottom-left.
-        let pixels = CGRect(x: selection.minX * shot.scale,
-                            y: (bounds.height - selection.maxY) * shot.scale,
-                            width: selection.width * shot.scale,
-                            height: selection.height * shot.scale).integral
-        guard let cropped = shot.image.cropping(to: pixels) else {
-            onFinish?(nil)
-            return
-        }
-        onFinish?(Capture(image: cropped, scale: shot.scale))
     }
 
     override func keyDown(with event: NSEvent) {

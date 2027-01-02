@@ -34,6 +34,9 @@ enum Upscaler {
                 out.draw(piece, in: CGRect(x: inner.minX * 2, y: (CGFloat(h) - inner.maxY) * 2, width: inner.width * 2, height: inner.height * 2))
             }
         }
+        // The model ignores transparency: give a captured window its corners back.
+        out.setBlendMode(.destinationIn)
+        out.draw(image, in: CGRect(x: 0, y: 0, width: w * 2, height: h * 2))
         guard let result = out.makeImage() else { throw failure("Upscaling failed.") }
         return result
     }
