@@ -5,7 +5,7 @@ import AppKit
 @MainActor
 final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate {
     var onClose: (() -> Void)?
-    private(set) var capture: Capture
+    var capture: Capture { canvas.capture }
     var annotations: [Annotation] { canvas.annotations }
     private let window: EditorWindow
     private let canvas: CanvasView
@@ -20,6 +20,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
     private let strokes = NSSegmentedControl()
     private let beautifyButton = NSButton()
     private let copyTextButton = NSButton()
+    private let upscaleButton = NSButton(title: "Upscale 2×", target: nil, action: nil)
 
     private var swatchButtons: [NSButton] = []
     private let padding = NSSlider(value: 0, minValue: 0, maxValue: 160, target: nil, action: nil)
@@ -30,7 +31,6 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
     private var style: Beautify
 
     init(capture: Capture, annotations: [Annotation] = []) {
-        self.capture = capture
         style = Settings.beautify
 
         // Size the window so the screenshot plus some workspace fits on screen.
@@ -47,7 +47,6 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.collectionBehavior = .fullScreenNone
-        window.title = "Snap — \(capture.image.width) × \(capture.image.height)"
         window.titleVisibility = .hidden
         window.toolbarStyle = .unified
         window.appearance = NSAppearance(named: .darkAqua)
@@ -91,6 +90,8 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
         window.controller = self
         canvas.onEscape = { [weak self] in self?.window.close() }
         canvas.onToolChange = { [weak self] in self?.syncToolbar() }
+        canvas.onCaptureChange = { [weak self] in self?.captureChanged() }
+        captureChanged()
         syncSidebar()
     }
 
@@ -248,14 +249,16 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
             item.label = "Beautify"
             view = beautifyButton
         case Item.upscale:
-            let button = NSButton(title: "Upscaled 2×", target: self, action: #selector(upscaleClicked(_:)))
-            button.bezelStyle = .toolbar
+            upscaleButton.target = self
+            upscaleButton.action = #selector(upscaleClicked)
+            upscaleButton.bezelStyle = .toolbar
+            upscaleButton.toolTip = "Sharpen this low-resolution capture to 2× with on-device AI"
             // Room for its longest title, so changing it doesn't push other buttons out of the toolbar.
-            button.widthAnchor.constraint(equalToConstant: ceil(button.fittingSize.width)).isActive = true
-            button.title = "Upscale 2×"
-            button.toolTip = "Sharpen this low-resolution capture to 2× with on-device AI"
+            upscaleButton.title = "Upscaled 2×"
+            upscaleButton.widthAnchor.constraint(equalToConstant: ceil(upscaleButton.fittingSize.width)).isActive = true
+            captureChanged()
             item.label = "Upscale"
-            view = button
+            view = upscaleButton
         case Item.copyText:
             copyTextButton.image = NSImage(systemSymbolName: "text.viewfinder", accessibilityDescription: "Copy Text")
             copyTextButton.target = self
@@ -329,23 +332,26 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
     @objc private func copyClicked() { copyImage() }
     @objc private func copyTextClicked() { copyText() }
 
-    @objc private func upscaleClicked(_ sender: NSButton) {
-        sender.isEnabled = false
-        sender.title = "Upscaling…"
+    /// After a crop, an upscale, or undoing either.
+    private func captureChanged() {
+        window.title = "Snap — \(capture.image.width) × \(capture.image.height)"
+        upscaleButton.isEnabled = capture.scale < 2
+        upscaleButton.title = capture.scale < 2 ? "Upscale 2×" : "Upscaled 2×"
+    }
+
+    @objc private func upscaleClicked() {
+        upscaleButton.isEnabled = false
+        upscaleButton.title = "Upscaling…"
         let image = capture.image
         Task.detached(priority: .userInitiated) {
             let result = Result { try Upscaler.upscale2x(image) }
             await MainActor.run {
                 switch result {
                 case .success(let upscaled):
-                    // Same size in points, twice the pixels: marks and layout stay where they are.
-                    self.capture = Capture(image: upscaled, scale: self.capture.scale * 2)
-                    self.canvas.capture = self.capture
-                    self.window.title = "Snap — \(upscaled.width) × \(upscaled.height)"
-                    sender.title = "Upscaled 2×"
+                    // Cropped meanwhile: the result no longer fits, and the button is already back.
+                    if self.capture.image === image { self.canvas.upscale(to: upscaled) }
                 case .failure(let error):
-                    sender.isEnabled = true
-                    sender.title = "Upscale 2×"
+                    self.captureChanged()
                     NSAlert(error: error).beginSheetModal(for: self.window)
                 }
             }

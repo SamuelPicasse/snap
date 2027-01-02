@@ -16,6 +16,8 @@ struct Annotation: Equatable {
     /// Arrow ends attached to another mark (by id); they follow it around.
     var startTarget: Int?
     var endTarget: Int?
+    /// Cut off by a crop: stays inside the screenshot instead of growing the canvas, until you move it.
+    var clipped = false
 
     var rect: CGRect {
         CGRect(x: min(start.x, end.x), y: min(start.y, end.y), width: abs(end.x - start.x), height: abs(end.y - start.y))
@@ -27,7 +29,7 @@ struct Annotation: Equatable {
     var bounds: CGRect {
         let w = stroke.width
         switch tool {
-        case .line, .box, .redact, .spotlight: return rect.insetBy(dx: -w, dy: -w)
+        case .line, .box, .redact, .spotlight, .crop: return rect.insetBy(dx: -w, dy: -w)
         case .arrow: // the head sticks out sideways by sin(π/7) of its length
             let side = Renderer.arrowHead(w) * 0.45
             return rect.insetBy(dx: -side, dy: -side)
@@ -63,7 +65,7 @@ struct Annotation: Equatable {
         switch tool {
         case .line, .arrow:
             return Self.distance(p, start, end) <= reach
-        case .box, .spotlight:
+        case .box, .spotlight, .crop:
             return rect.insetBy(dx: -reach, dy: -reach).contains(p) && !rect.insetBy(dx: reach, dy: reach).contains(p)
         case .redact, .text, .step:
             return bounds.insetBy(dx: -t, dy: -t).contains(p)
@@ -92,7 +94,7 @@ struct Annotation: Equatable {
         switch tool {
         case .text, .callout: return text.trimmingCharacters(in: .whitespaces).isEmpty
         case .line, .arrow: return hypot(end.x - start.x, end.y - start.y) < 3
-        case .box, .redact, .spotlight: return rect.width < 3 || rect.height < 3
+        case .box, .redact, .spotlight, .crop: return rect.width < 3 || rect.height < 3
         case .step: return false
         }
     }
@@ -137,7 +139,7 @@ enum Renderer {
     /// `base`, grown to include any marks that stick out of it.
     private static func grown(_ base: CGRect, by annotations: [Annotation]) -> CGRect {
         var bounds = base
-        for a in annotations where a.tool != .redact && a.tool != .spotlight && !base.contains(a.bounds) {
+        for a in annotations where !a.clipped && a.tool != .redact && a.tool != .spotlight && !base.contains(a.bounds) {
             bounds = bounds.union(a.bounds.insetBy(dx: -padding, dy: -padding))
         }
         return bounds.integral
@@ -188,6 +190,7 @@ enum Renderer {
         let spots = annotations.filter { $0.tool == .spotlight }
         if !spots.isEmpty {
             ctx.saveGState()
+            ctx.clip(to: image)
             ctx.addRect(image)
             for s in spots { ctx.addPath(CGPath(roundedRect: s.rect, cornerWidth: 6, cornerHeight: 6, transform: nil)) }
             ctx.setFillColor(NSColor.black.withAlphaComponent(0.5).cgColor)
@@ -205,6 +208,7 @@ enum Renderer {
     static func draw(_ a: Annotation, number: Int = 0, capture: Capture, ctx: CGContext) {
         ctx.saveGState()
         defer { ctx.restoreGState() }
+        if a.clipped { ctx.clip(to: CGRect(origin: .zero, size: capture.pointSize)) }
         ctx.setStrokeColor(a.color.cgColor)
         ctx.setFillColor(a.color.cgColor)
         ctx.setLineWidth(a.stroke.width)
@@ -236,8 +240,8 @@ enum Renderer {
             let label = "\(number)" as NSString
             let size = label.size(withAttributes: attributes)
             drawString(label, at: CGPoint(x: a.start.x - size.width / 2, y: a.start.y - size.height / 2), attributes, ctx: ctx)
-        case .spotlight:
-            break // drawn as a whole in draw(_:_:in:)
+        case .spotlight, .crop:
+            break // spotlights are drawn as a whole in draw(_:_:in:)
         case .callout:
             drawCallout(a, ctx: ctx)
         }

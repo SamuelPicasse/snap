@@ -19,6 +19,7 @@ One-time setup (Snap walks you through this on first launch):
 | Key | Action |
 |---|---|
 | L / A / R / T / B | Line / Arrow / Box / Text / Redact |
+| X | Crop: drag over the part to keep (⌘Z brings the rest back) |
 | 1–6 | Red, yellow, green, blue, black, white |
 | [ / ] | Thinner / thicker |
 | Shift (while dragging) | 45° lines, square boxes |
@@ -27,7 +28,8 @@ One-time setup (Snap walks you through this on first launch):
 | Delete | Remove the selected mark (or the last one) |
 | ⌘C / ⌘S | Copy / save to the save folder, then close |
 | ⌘⇧C | Copy the text in the screenshot (on-device recognition; redacted areas are left out), then close |
-| Esc | Close (menu bar → Reopen Last Screenshot, or launch Snap again, brings it back with its marks) |
+| Click a text with T, or double-click it | Edit it; Enter, Esc or a click next to it finishes |
+| Esc | Close (menu bar → Reopen Last Screenshot, or launch Snap again, brings it back with its marks, as cropped) |
 
 ## Notes
 

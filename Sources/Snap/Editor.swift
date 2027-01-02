@@ -37,6 +37,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
 
     var onEscape: (() -> Void)?
     var onToolChange: (() -> Void)?
+    var onCaptureChange: (() -> Void)?
     private(set) var annotations: [Annotation] = []
     private(set) var tool = Settings.tool
     private(set) var colorIndex = Settings.colorIndex
@@ -45,10 +46,17 @@ final class CanvasView: NSView, NSTextFieldDelegate {
 
     var style: Beautify { didSet { needsDisplay = true } }
 
-    var capture: Capture { didSet { needsDisplay = true } } // replaced by Upscale 2× (same point size)
+    /// Replaced by a crop, by Upscale 2× (same point size), and by undoing those.
+    private(set) var capture: Capture {
+        didSet {
+            needsDisplay = true
+            if capture !== oldValue { onCaptureChange?() }
+        }
+    }
     private var current: Annotation?
-    private var undoStack: [[Annotation]] = []
-    private var redoStack: [[Annotation]] = []
+    /// Cheap to keep: a cropped image shares its pixels with the original.
+    private var undoStack: [(capture: Capture, annotations: [Annotation])] = []
+    private var redoStack: [(capture: Capture, annotations: [Annotation])] = []
     private var textField: NSTextField?
     /// The text or callout being typed, and its index when editing an existing one (hidden meanwhile).
     private var editing: (mark: Annotation, index: Int?)?
@@ -113,7 +121,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         if let textField, textField.frame.contains(convert(event.locationInWindow, from: nil)) { return NSCursor.iBeam.set() }
         // Open hand over a mark you can grab.
         let p = imagePoint(event)
-        if handle(at: p) != nil || hitIndex(p) != nil { NSCursor.openHand.set() } else { (tool == .text ? NSCursor.iBeam : .crosshair).set() }
+        if tool != .crop, handle(at: p) != nil || hitIndex(p) != nil { NSCursor.openHand.set() } else { (tool == .text ? NSCursor.iBeam : .crosshair).set() }
     }
 
     override func resetCursorRects() {
@@ -124,7 +132,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         updateTransform()
         let capture = preview ?? self.capture
-        var marks = annotations.indices.filter { $0 != editing?.index }.map { annotations[$0] } + (current.map { [$0] } ?? [])
+        var marks = annotations.indices.filter { $0 != editing?.index }.map { annotations[$0] } + (current.map { $0.tool == .crop ? [] : [$0] } ?? [])
         // A callout being typed shows its bubble and tail live; the text field sits on top.
         if let typing, typing.tool == .callout { marks.append(typing) }
 
@@ -142,6 +150,16 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         ctx.fill(Renderer.layout(capture, marks, style).canvas)
         ctx.restoreGState()
         Renderer.drawFinal(capture, marks, style, in: ctx)
+
+        if let crop = current, crop.tool == .crop { // dim what the crop cuts off
+            ctx.addRect(visibleArea)
+            ctx.addRect(crop.rect)
+            ctx.setFillColor(NSColor.black.withAlphaComponent(0.6).cgColor)
+            ctx.fillPath(using: .evenOdd)
+            ctx.setStrokeColor(NSColor.white.cgColor)
+            ctx.setLineWidth(1 / zoom)
+            ctx.stroke(crop.rect)
+        }
 
         if let mark = selectedMark {
             ctx.setStrokeColor(NSColor.controlAccentColor.cgColor)
@@ -170,7 +188,9 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         commitText()
         selected = nil
         self.tool = tool
-        Settings.tool = tool
+        // Cropping is a one-off: the tool you were using comes back afterwards.
+        if tool != .crop { Settings.tool = tool }
+        needsDisplay = true
         window?.invalidateCursorRects(for: self)
         onToolChange?()
     }
@@ -256,10 +276,36 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         }
     }
 
+    // MARK: Crop and upscale
+
+    /// Keeps only `rect` of the screenshot. Marks outside it go away, marks across its edge are cut off.
+    private func crop(to rect: CGRect) {
+        let s = capture.scale, full = CGRect(x: 0, y: 0, width: capture.image.width, height: capture.image.height)
+        let pixels = CGRect(x: rect.minX * s, y: rect.minY * s, width: rect.width * s, height: rect.height * s)
+            .integral.intersection(full)
+        guard !pixels.isEmpty, let image = capture.image.cropping(to: pixels) else { return needsDisplay = true }
+        snapshot()
+        annotations = annotations.filter { $0.bounds.intersects(rect) }.map {
+            var a = $0.moved(by: -pixels.minX / s, -pixels.minY / s)
+            if !rect.contains($0.bounds) { a.clipped = true }
+            return a
+        }
+        reattach()
+        capture = Capture(image: image, scale: s)
+        setTool(Settings.tool)
+    }
+
+    /// Same size in points, twice the pixels: marks and layout stay where they are.
+    func upscale(to image: CGImage) {
+        snapshot()
+        capture = Capture(image: image, scale: capture.scale * 2)
+    }
+
     // MARK: Undo
 
+    /// Call before every change that should be undoable.
     private func snapshot() {
-        undoStack.append(annotations)
+        undoStack.append((capture, annotations))
         redoStack.removeAll()
     }
 
@@ -272,16 +318,16 @@ final class CanvasView: NSView, NSTextFieldDelegate {
     func undo() {
         selected = nil
         guard let previous = undoStack.popLast() else { return NSSound.beep() }
-        redoStack.append(annotations)
-        annotations = previous
+        redoStack.append((capture, annotations))
+        (capture, annotations) = previous
         needsDisplay = true
     }
 
     func redo() {
         selected = nil
         guard let next = redoStack.popLast() else { return NSSound.beep() }
-        undoStack.append(annotations)
-        annotations = next
+        undoStack.append((capture, annotations))
+        (capture, annotations) = next
         needsDisplay = true
     }
 
@@ -299,6 +345,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         pressed = event.locationInWindow
         endedTyping = textField != nil
         commitText()
+        var mark = Annotation(tool: tool, start: p, end: p, color: color, stroke: stroke, redact: redactStyle)
+        if tool == .crop { return current = mark } // also when starting on top of a mark
         // Handles of the selected mark reshape it.
         if let end = handle(at: p) { return drag = .handle(end: end) }
         // Clicking a mark selects it (drag to move, Delete to remove) instead of drawing over it.
@@ -309,7 +357,6 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             return NSCursor.closedHand.set()
         }
         selected = nil
-        var mark = Annotation(tool: tool, start: p, end: p, color: color, stroke: stroke, redact: redactStyle)
         switch tool {
         case .text where !endedTyping:
             mark.start.y -= stroke.fontSize * 0.6 // the line you type is centered on the cursor
@@ -339,6 +386,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
                 let q = constrained(from: end ? a.start : a.end, to: p, shift: shift, tool: a.tool)
                 if end { (a.end, a.endTarget) = (q, nil) } else { (a.start, a.startTarget) = (q, nil) }
             }
+            a.clipped = false
             annotations[i] = a
             reattach()
         } else if let a = current {
@@ -360,6 +408,8 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         } else if let drawn {
             if drawn.tool == .callout {
                 if moved || !endedTyping { beginText(drawn, index: nil) }
+            } else if drawn.tool == .crop {
+                if moved, !drawn.isEmpty { crop(to: drawn.rect) }
             } else if moved, !drawn.isEmpty {
                 push(drawn)
                 attach(annotations.count - 1)
@@ -392,7 +442,7 @@ final class CanvasView: NSView, NSTextFieldDelegate {
             let angle = (atan2(dy, dx) / step).rounded() * step
             let length = hypot(dx, dy)
             return CGPoint(x: start.x + cos(angle) * length, y: start.y + sin(angle) * length)
-        case .box, .redact, .spotlight:
+        case .box, .redact, .spotlight, .crop:
             let side = max(abs(dx), abs(dy))
             return CGPoint(x: start.x + (dx < 0 ? -side : side), y: start.y + (dy < 0 ? -side : side))
         case .text, .step:
@@ -406,7 +456,11 @@ final class CanvasView: NSView, NSTextFieldDelegate {
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty,
               let key = event.charactersIgnoringModifiers?.lowercased() else { return super.keyDown(with: event) }
 
-        if event.keyCode == 53 { // Esc: deselect first, close second
+        if event.keyCode == 53 { // Esc: stop cropping or deselect first, close second
+            if tool == .crop {
+                current = nil
+                return setTool(Settings.tool)
+            }
             if selected != nil { return selected = nil }
             return onEscape?() ?? ()
         }

@@ -2,17 +2,18 @@ import AppKit
 import Carbon
 
 enum Tool: Int, CaseIterable {
-    case line, arrow, box, text, redact, step, callout, spotlight
+    case line, arrow, box, text, redact, step, callout, spotlight, crop
 
-    var key: String { ["l", "a", "r", "t", "b", "n", "c", "s"][rawValue] }
+    var key: String { ["l", "a", "r", "t", "b", "n", "c", "s", "x"][rawValue] }
     var symbol: String {
         ["line.diagonal", "arrow.up.right", "rectangle", "textformat", "checkerboard.rectangle",
-         "1.circle", "text.bubble", "flashlight.on.fill"][rawValue]
+         "1.circle", "text.bubble", "flashlight.on.fill", "crop"][rawValue]
     }
     var label: String {
         ["Line (L)", "Arrow (A) — drop an end on a mark to attach it", "Box (R)", "Text (T)",
          "Redact (B) — blur, or black/white to cover completely",
-         "Numbered step (N)", "Callout (C) — drag from the target to the label", "Spotlight (S)"][rawValue]
+         "Numbered step (N)", "Callout (C) — drag from the target to the label", "Spotlight (S)",
+         "Crop (X) — drag over the part to keep"][rawValue]
     }
     /// Marks you can reshape by dragging their start/end handles.
     var hasHandles: Bool { self != .text && self != .step }
