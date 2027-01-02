@@ -17,6 +17,7 @@ enum Tool: Int, CaseIterable {
     }
     /// Marks you can reshape by dragging their start/end handles.
     var hasHandles: Bool { self != .text && self != .step }
+    var hasText: Bool { self == .text || self == .callout }
 }
 
 /// How a redact mark hides what's under it. Black and white cover it completely; blur can't be read back either,

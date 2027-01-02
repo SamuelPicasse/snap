@@ -28,6 +28,7 @@ One-time setup (Snap walks you through this on first launch):
 | Delete | Remove the selected mark (or the last one) |
 | ⌘C / ⌘S | Copy / save to the save folder, then close |
 | ⌘⇧C | Copy the text in the screenshot (on-device recognition; redacted areas are left out), then close |
+| Click a text with T, or double-click it | Edit it; Enter, Esc or a click next to it finishes |
 | Esc | Close (menu bar → Reopen Last Screenshot, or launch Snap again, brings it back with its marks, as cropped) |
 
 ## Notes

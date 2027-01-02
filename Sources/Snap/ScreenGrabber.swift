@@ -12,14 +12,14 @@ struct ScreenShot {
 final class Capture {
     let image: CGImage
     let scale: CGFloat
+    let pointSize: CGSize
     lazy var analysis = CaptureAnalysis(image: image, scale: scale)
 
-    init(image: CGImage, scale: CGFloat) {
+    init(image: CGImage, scale: CGFloat, pointSize: CGSize? = nil) {
         self.image = image
         self.scale = scale
+        self.pointSize = pointSize ?? CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale)
     }
-
-    var pointSize: CGSize { CGSize(width: CGFloat(image.width) / scale, height: CGFloat(image.height) / scale) }
 }
 
 enum ScreenGrabber {

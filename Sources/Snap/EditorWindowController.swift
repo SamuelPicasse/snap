@@ -11,6 +11,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
     private let canvas: CanvasView
     private let sidebar = NSVisualEffectView()
     private static let sidebarWidth: CGFloat = 224
+    private static let minHeight: CGFloat = 300
     private var sidebarMinHeight: CGFloat = 0
     private var sidebarStack = NSStackView()
 
@@ -40,12 +41,12 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
         let m = CanvasView.margin(for: capture.pointSize)
         let size = CGSize(width: capture.pointSize.width + 2 * m, height: capture.pointSize.height + 2 * m)
         let zoom = min(1, maxCanvas.width / size.width, maxCanvas.height / size.height)
-        // At least wide enough for the whole toolbar (with Upscale on 1× captures), or Copy and Save end up behind ».
-        let canvasSize = CGSize(width: max(capture.scale < 2 ? 1100 : 1000, (size.width * zoom).rounded()), height: max(300, (size.height * zoom).rounded()))
+        let canvasSize = CGSize(width: (size.width * zoom).rounded(), height: max(Self.minHeight, (size.height * zoom).rounded()))
 
         window = EditorWindow(contentRect: NSRect(origin: .zero, size: CGSize(width: canvasSize.width + sidebarWidth, height: canvasSize.height)),
-                              styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+                              styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
+        window.collectionBehavior = .fullScreenNone
         window.titleVisibility = .hidden
         window.toolbarStyle = .unified
         window.appearance = NSAppearance(named: .darkAqua)
@@ -66,27 +67,31 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
 
         buildSidebar()
         let root = NSView(frame: NSRect(x: 0, y: 0, width: canvasSize.width + sidebarWidth, height: canvasSize.height))
-        canvas.autoresizingMask = [.height]
+        canvas.autoresizingMask = [.width, .height]
         sidebar.autoresizingMask = [.minXMargin, .height]
         root.addSubview(canvas)
         root.addSubview(sidebar)
         window.contentView = root
-        // Adding the toolbar can change the content size; pin it to exactly canvas + sidebar.
-        window.setContentSize(root.frame.size)
+        syncToolbar()
+        // Wide enough for the whole toolbar: buttons that end up behind » can't be used, and their size differs
+        // per macOS version, so measure it.
+        var minWidth: CGFloat = 800
+        repeat {
+            minWidth += 20
+            window.setContentSize(NSSize(width: minWidth, height: canvasSize.height))
+            window.layoutIfNeeded()
+        } while minWidth < available.width && (toolbar.visibleItems?.count ?? 0) < toolbar.items.count
         // Measure the sidebar once it's in the window (controls only get their final size there), and
         // make the window tall enough that nothing gets cut off on small captures.
-        root.layoutSubtreeIfNeeded()
         sidebarMinHeight = ceil(sidebarStack.fittingSize.height)
-        if style.enabled, root.frame.height < sidebarMinHeight {
-            window.setContentSize(NSSize(width: root.frame.width, height: sidebarMinHeight))
-        }
+        window.contentMinSize = NSSize(width: minWidth, height: style.enabled ? max(Self.minHeight, sidebarMinHeight) : Self.minHeight)
+        window.setContentSize(NSSize(width: max(minWidth, canvasSize.width + sidebarWidth), height: max(window.contentMinSize.height, canvasSize.height)))
         window.delegate = self
         window.controller = self
         canvas.onEscape = { [weak self] in self?.window.close() }
         canvas.onToolChange = { [weak self] in self?.syncToolbar() }
         canvas.onCaptureChange = { [weak self] in self?.captureChanged() }
         captureChanged()
-        syncToolbar()
         syncSidebar()
     }
 
@@ -248,6 +253,10 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
             upscaleButton.action = #selector(upscaleClicked)
             upscaleButton.bezelStyle = .toolbar
             upscaleButton.toolTip = "Sharpen this low-resolution capture to 2× with on-device AI"
+            // Room for its longest title, so changing it doesn't push other buttons out of the toolbar.
+            upscaleButton.title = "Upscaled 2×"
+            upscaleButton.widthAnchor.constraint(equalToConstant: ceil(upscaleButton.fittingSize.width)).isActive = true
+            captureChanged()
             item.label = "Upscale"
             view = upscaleButton
         case Item.copyText:
@@ -281,9 +290,10 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
     /// The color picker doubles as the blur/black/white picker while redacting.
     private var colorsShowRedact: Bool?
 
+    /// Shows the selected mark's color and thickness, otherwise those for the next mark.
     private func syncToolbar() {
         tools.selectedSegment = canvas.tool.rawValue
-        let redact = canvas.tool == .redact
+        let redact = canvas.redacting, mark = canvas.selectedMark
         if colorsShowRedact != redact {
             colorsShowRedact = redact
             if redact {
@@ -292,7 +302,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
                     colors.setImage(nil, forSegment: style.rawValue)
                     colors.setLabel(style.title, forSegment: style.rawValue)
                     colors.setToolTip("\(style.title) (\(style.rawValue + 1))", forSegment: style.rawValue)
-                    colors.setWidth(0, forSegment: style.rawValue)
+                    colors.setWidth(48, forSegment: style.rawValue) // as wide as the colors, so the toolbar doesn't shift
                 }
             } else {
                 colors.segmentCount = Palette.colors.count
@@ -305,13 +315,14 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
             }
             colors.sizeToFit()
         }
-        colors.selectedSegment = redact ? canvas.redactStyle.rawValue : canvas.colorIndex
-        strokes.selectedSegment = canvas.stroke.rawValue
+        colors.selectedSegment = redact ? (mark?.redact ?? canvas.redactStyle).rawValue
+            : mark.flatMap { Palette.colors.firstIndex(of: $0.color) } ?? canvas.colorIndex
+        strokes.selectedSegment = (mark?.stroke ?? canvas.stroke).rawValue
     }
 
     @objc private func toolChanged() { canvas.setTool(Tool(rawValue: tools.selectedSegment) ?? .arrow) }
     @objc private func colorChanged() {
-        if canvas.tool == .redact {
+        if canvas.redacting {
             canvas.setRedactStyle(RedactStyle(rawValue: colors.selectedSegment) ?? .blur)
         } else {
             canvas.setColor(colors.selectedSegment)
@@ -427,6 +438,7 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
 
     @objc private func backgroundClicked(_ sender: NSButton) {
         style.background = Background.allCases[sender.tag]
+        syncSidebar()
         apply()
     }
 
@@ -448,25 +460,27 @@ final class EditorWindowController: NSObject, NSWindowDelegate, NSToolbarDelegat
     private func apply() {
         Settings.beautify = style
         canvas.style = style
-        syncSidebar()
         window.makeFirstResponder(canvas)
     }
 
-    /// Grow/shrink the window to the right so the canvas keeps its size.
+    /// Grow/shrink the window so the canvas keeps its size, as far as the screen has room for it.
     private func setSidebar(visible: Bool) {
-        guard sidebar.isHidden == visible else { return }
-        let canvasWidth = canvas.frame.width
+        guard sidebar.isHidden == visible, let screen = (window.screen ?? NSScreen.main)?.visibleFrame else { return }
+        window.contentMinSize.height = visible ? max(Self.minHeight, sidebarMinHeight) : Self.minHeight
         var frame = window.frame
-        frame.size.width += visible ? Self.sidebarWidth : -Self.sidebarWidth
-        if visible, canvas.frame.height < sidebarMinHeight {
-            let grow = sidebarMinHeight - canvas.frame.height
-            frame.size.height += grow
-            frame.origin.y -= grow // keep the top edge in place
-        }
+        frame.size.width = min(screen.width, max(window.contentMinSize.width, frame.width + (visible ? Self.sidebarWidth : -Self.sidebarWidth)))
+        let grow = max(0, window.contentMinSize.height - canvas.frame.height)
+        frame.size.height += grow
+        frame.origin.y = max(screen.minY, frame.minY - grow) // keep the top edge in place
+        if visible { frame.origin.x = max(screen.minX, min(frame.minX, screen.maxX - frame.width)) }
+        canvas.autoresizingMask = .height // not stretched along during the animation
+        canvas.frame.size.width = frame.width - (visible ? Self.sidebarWidth : 0)
+        sidebar.frame.origin.x = canvas.frame.width
+        sidebar.autoresizingMask = .height
         sidebar.isHidden = !visible
         window.setFrame(frame, display: true, animate: true)
-        canvas.frame.size.width = canvasWidth
-        sidebar.frame = NSRect(x: canvasWidth, y: 0, width: Self.sidebarWidth, height: canvas.frame.height)
+        canvas.autoresizingMask = [.width, .height]
+        sidebar.autoresizingMask = [.minXMargin, .height]
     }
 
     // MARK: Images
